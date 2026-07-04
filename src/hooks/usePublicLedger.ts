@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { AUTH_STORAGE_KEY, GUEST_LEDGER_KEY, SESSION_STORAGE_KEY, createSeedLedger } from "../data/seed";
-import type { AssetAccount, AssetCategory, LedgerState, PublicUser, StoredUser, Transaction, UserGoal } from "../types";
+import type { AssetAccount, AssetCategory, Currency, LedgerState, PublicUser, StoredUser, Transaction, UserGoal } from "../types";
 import { getTotalCny, todayIso } from "../utils/money";
 
 type AuthMode = "guest" | "signed-in";
@@ -40,17 +40,35 @@ function ledgerKey(ownerId: string) {
   return ownerId === "guest" ? GUEST_LEDGER_KEY : `allmoney.public.ledger.${ownerId}.v1`;
 }
 
+function normalizeAccount(account: AssetAccount): AssetAccount {
+  return {
+    ...account,
+    kind: account.kind ?? "cash",
+    mark: account.mark || account.name.slice(0, 1)
+  };
+}
+
+function normalizeLedger(ledger: LedgerState): LedgerState {
+  return {
+    ...ledger,
+    accounts: ledger.accounts.map(normalizeAccount),
+    goals: Array.isArray(ledger.goals) ? ledger.goals : [],
+    snapshots: Array.isArray(ledger.snapshots) ? ledger.snapshots : [],
+    transactions: Array.isArray(ledger.transactions) ? ledger.transactions : []
+  };
+}
+
 function readLedger(ownerId: string): LedgerState {
   try {
     const raw = window.localStorage.getItem(ledgerKey(ownerId));
-    if (!raw) return createSeedLedger(ownerId);
+    if (!raw) return applyScheduledRules(createSeedLedger(ownerId));
     const parsed = JSON.parse(raw) as LedgerState;
     if (!Array.isArray(parsed.categories) || !Array.isArray(parsed.accounts) || !Array.isArray(parsed.goals)) {
-      return createSeedLedger(ownerId);
+      return applyScheduledRules(createSeedLedger(ownerId));
     }
-    return parsed;
+    return applyScheduledRules(normalizeLedger(parsed));
   } catch {
-    return createSeedLedger(ownerId);
+    return applyScheduledRules(createSeedLedger(ownerId));
   }
 }
 
@@ -72,6 +90,51 @@ function createTx(account: AssetAccount, amount: number, note: string): Transact
   };
 }
 
+function daysBetween(fromDate: string | undefined, toDate: string) {
+  if (!fromDate) return 1;
+  const from = Date.parse(`${fromDate}T00:00:00.000Z`);
+  const to = Date.parse(`${toDate}T00:00:00.000Z`);
+  if (Number.isNaN(from) || Number.isNaN(to) || to <= from) return 0;
+  return Math.floor((to - from) / 86400000);
+}
+
+function applyScheduledRules(ledger: LedgerState) {
+  const today = todayIso();
+  let changed = false;
+  const transactions: Transaction[] = [];
+  const accounts = ledger.accounts.map((account) => {
+    if (!account.autoSaving?.enabled || account.autoSaving.frequency !== "daily") return account;
+    const pendingDays = daysBetween(account.autoSaving.lastAppliedDate, today);
+    if (pendingDays <= 0) return account;
+    const amount = Number((account.autoSaving.amount * pendingDays).toFixed(2));
+    if (!Number.isFinite(amount) || amount <= 0) return account;
+    changed = true;
+    const nextAccount = {
+      ...account,
+      balance: Number((account.balance + amount).toFixed(2)),
+      autoSaving: {
+        ...account.autoSaving,
+        lastAppliedDate: today
+      }
+    };
+    transactions.push(createTx(nextAccount, amount, `${account.name} 自动增长 ${pendingDays} 天`));
+    return nextAccount;
+  });
+
+  const next = changed
+    ? {
+      ...ledger,
+      accounts,
+      transactions: [...transactions, ...ledger.transactions],
+      updatedAt: new Date().toISOString()
+    }
+    : ledger;
+
+  const withSnapshot = upsertTodaySnapshot(next);
+  if (changed) writeLedger(withSnapshot);
+  return withSnapshot;
+}
+
 function upsertTodaySnapshot(ledger: LedgerState) {
   const date = todayIso();
   const snapshot = {
@@ -86,6 +149,27 @@ function upsertTodaySnapshot(ledger: LedgerState) {
   return {
     ...ledger,
     snapshots: snapshots.sort((a, b) => a.date.localeCompare(b.date))
+  };
+}
+
+async function fetchYahooQuote(symbol: string) {
+  const safeSymbol = encodeURIComponent(symbol.trim());
+  const response = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${safeSymbol}?interval=1d&range=1d`, {
+    headers: { Accept: "application/json" }
+  });
+  if (!response.ok) throw new Error(`行情请求失败：${response.status}`);
+  const data = await response.json();
+  const result = data?.chart?.result?.[0];
+  const error = data?.chart?.error;
+  if (error) throw new Error(error.description || "行情源返回错误");
+  const price = Number(result?.meta?.regularMarketPrice ?? result?.meta?.previousClose);
+  const currency = String(result?.meta?.currency ?? "").toUpperCase();
+  if (!Number.isFinite(price) || price <= 0) throw new Error("行情源没有返回有效价格");
+  const supportedCurrency: Currency = currency === "HKD" || currency === "USD" || currency === "CNY" ? currency : "USD";
+  return {
+    price,
+    currency: supportedCurrency,
+    time: new Date().toISOString()
   };
 }
 
@@ -163,32 +247,19 @@ export function usePublicLedger() {
 
   function saveAccount(account: AssetAccount) {
     setLedger((current) => {
-      const existing = current.accounts.find((item) => item.id === account.id);
-      const delta = existing ? Number((account.balance - existing.balance).toFixed(2)) : account.balance;
+      const normalized = normalizeAccount(account);
+      const existing = current.accounts.find((item) => item.id === normalized.id);
+      const delta = existing ? Number((normalized.balance - existing.balance).toFixed(2)) : normalized.balance;
       const transaction = Math.abs(delta) > 0
-        ? createTx(account, delta, existing ? "更新账户余额" : "新增资产账户")
+        ? createTx(normalized, delta, existing ? "更新账户余额" : "新增资产账户")
         : null;
 
       return {
         ...current,
         accounts: existing
-          ? current.accounts.map((item) => (item.id === account.id ? account : item))
-          : [account, ...current.accounts],
+          ? current.accounts.map((item) => (item.id === normalized.id ? normalized : item))
+          : [normalized, ...current.accounts],
         transactions: transaction ? [transaction, ...current.transactions] : current.transactions
-      };
-    });
-  }
-
-  function adjustAccountBalance(accountId: string, balance: number, note = "手动调整余额") {
-    setLedger((current) => {
-      const account = current.accounts.find((item) => item.id === accountId);
-      if (!account || !Number.isFinite(balance)) return current;
-      const nextBalance = Number(balance.toFixed(2));
-      const delta = Number((nextBalance - account.balance).toFixed(2));
-      return {
-        ...current,
-        accounts: current.accounts.map((item) => (item.id === accountId ? { ...item, balance: nextBalance } : item)),
-        transactions: delta === 0 ? current.transactions : [createTx(account, delta, note), ...current.transactions]
       };
     });
   }
@@ -199,6 +270,46 @@ export function usePublicLedger() {
       accounts: current.accounts.filter((item) => item.id !== accountId),
       transactions: current.transactions.filter((item) => item.accountId !== accountId)
     }));
+  }
+
+  async function refreshMarketAccount(accountId: string, draft?: AssetAccount) {
+    const account = draft ?? ledger.accounts.find((item) => item.id === accountId);
+    if (!account?.market?.enabled || !account.market.symbol.trim()) throw new Error("请先配置行情代码");
+    const quote = await fetchYahooQuote(account.market.symbol);
+    setLedger((current) => {
+      const currentAccount = current.accounts.find((item) => item.id === accountId) ?? draft;
+      if (!currentAccount?.market) return current;
+      const units = Number(currentAccount.market.units) || 0;
+      const nextValue = Number((quote.price * units).toFixed(2));
+      const cost = Number(((Number(currentAccount.market.averageCost) || 0) * units).toFixed(2));
+      const profit = Number((nextValue - cost).toFixed(2));
+      const nextAccount: AssetAccount = {
+        ...currentAccount,
+        currency: quote.currency,
+        balance: nextValue,
+        market: {
+          ...currentAccount.market,
+          marketCurrency: quote.currency,
+          lastPrice: quote.price,
+          lastValue: nextValue,
+          lastProfit: profit,
+          lastUpdatedAt: quote.time,
+          status: "ok",
+          message: "免费行情源估算，仅供参考"
+        }
+      };
+      const delta = Number((nextValue - currentAccount.balance).toFixed(2));
+      const exists = current.accounts.some((item) => item.id === accountId);
+      return {
+        ...current,
+        accounts: exists
+          ? current.accounts.map((item) => (item.id === accountId ? nextAccount : item))
+          : [nextAccount, ...current.accounts],
+        transactions: Math.abs(delta) > 0
+          ? [createTx(nextAccount, delta, `${nextAccount.name} 行情估值刷新`), ...current.transactions]
+          : current.transactions
+      };
+    });
   }
 
   function saveCategory(category: AssetCategory) {
@@ -240,8 +351,8 @@ export function usePublicLedger() {
     logout,
     resetLedger,
     saveAccount,
-    adjustAccountBalance,
     deleteAccount,
+    refreshMarketAccount,
     saveCategory,
     saveGoal,
     deleteGoal

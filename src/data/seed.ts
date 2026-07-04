@@ -33,16 +33,24 @@ export function createSeedLedger(ownerId = "guest"): LedgerState {
         id: "demo-yuebao",
         name: "示例余额宝",
         provider: "支付宝",
+        kind: "autoSaving",
         currency: "CNY",
         categoryId: "saving",
         balance: 5200,
         note: "演示账户，可删除或改成自己的账户",
-        mark: "支"
+        mark: "支",
+        autoSaving: {
+          enabled: true,
+          amount: 10,
+          currency: "CNY",
+          frequency: "daily"
+        }
       },
       {
         id: "demo-bank",
         name: "工资卡",
         provider: "银行卡",
+        kind: "cash",
         currency: "CNY",
         categoryId: "cash",
         balance: 3600,
@@ -53,6 +61,7 @@ export function createSeedLedger(ownerId = "guest"): LedgerState {
         id: "demo-fund",
         name: "长期基金",
         provider: "基金账户",
+        kind: "fund",
         currency: "CNY",
         categoryId: "investment",
         balance: 2800,

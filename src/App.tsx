@@ -12,15 +12,8 @@ import {
   WalletIcon
 } from "./components/Icons";
 import { uid, usePublicLedger } from "./hooks/usePublicLedger";
-import type { AssetAccount, AssetCategory, Currency, LedgerState, PublicUser, Transaction, UserGoal } from "./types";
-import {
-  convertFromCny,
-  formatMoney,
-  getCategoryTotals,
-  getGoalProgress,
-  getTotalCny,
-  goalToCny
-} from "./utils/money";
+import type { AssetAccount, AssetCategory, AssetKind, Currency, LedgerState, PublicUser, Transaction, UserGoal } from "./types";
+import { convertFromCny, formatMoney, getCategoryTotals, getGoalProgress, getTotalCny, goalToCny } from "./utils/money";
 
 type PageKey = "home" | "assets" | "goals" | "trend";
 type ThemeKey = "light" | "dark";
@@ -34,6 +27,14 @@ const navItems: Array<{ key: PageKey; label: string; icon: typeof HomeIcon }> = 
 
 const currencyOptions: Currency[] = ["CNY", "HKD", "USD"];
 const goalColors = ["#9fe870", "#81c7ff", "#cdbdff", "#ffd96a", "#ff9b9b"];
+const assetKinds: Array<{ value: AssetKind; label: string; hint: string }> = [
+  { value: "cash", label: "普通余额", hint: "手动维护余额" },
+  { value: "autoSaving", label: "自动储蓄", hint: "每天自动增长固定金额" },
+  { value: "gold", label: "黄金 / 贵金属", hint: "按份额和行情估算盈亏" },
+  { value: "stock", label: "股票", hint: "按股票代码刷新估值" },
+  { value: "fund", label: "基金 / ETF", hint: "按代码刷新估值" },
+  { value: "custom", label: "自定义模块", hint: "用于其他资产池" }
+];
 
 function App() {
   const {
@@ -47,6 +48,7 @@ function App() {
     resetLedger,
     saveAccount,
     deleteAccount,
+    refreshMarketAccount,
     saveCategory,
     saveGoal,
     deleteGoal
@@ -110,7 +112,6 @@ function App() {
                   ledger={ledger}
                   privacyMode={privacyMode}
                   recentTransactions={recentTransactions}
-                  totalCny={totalCny}
                   onCurrencyChange={setDisplayCurrency}
                   onTogglePrivacy={() => setPrivacyMode((current) => !current)}
                   onNewAccount={() => setAccountSheet("new")}
@@ -178,6 +179,7 @@ function App() {
           ledger={ledger}
           onClose={() => setAccountSheet(null)}
           onDelete={deleteAccount}
+          onRefreshMarket={refreshMarketAccount}
           onSaveAccount={saveAccount}
           onSaveCategory={saveCategory}
         />
@@ -225,12 +227,14 @@ function HomePage({
   ledger: LedgerState;
   privacyMode: boolean;
   recentTransactions: Transaction[];
-  totalCny: number;
   onCurrencyChange: (currency: "CNY" | "USD") => void;
   onNewAccount: () => void;
   onNewGoal: () => void;
   onTogglePrivacy: () => void;
 }) {
+  const autoSavingCount = ledger.accounts.filter((item) => item.autoSaving?.enabled).length;
+  const marketCount = ledger.accounts.filter((item) => item.market?.enabled).length;
+
   return (
     <>
       <section className="bank-card">
@@ -276,21 +280,27 @@ function HomePage({
           <strong>当前目标：{goalProgress.goal ? goalProgress.goal.name : "先添加一个目标"}</strong>
           <p>
             {goalProgress.goal
-              ? <>还差 <em>{privacyMode ? "***" : formatMoney(goalProgress.remainingCny, "CNY")}</em>。每个用户都可以维护自己的阶段目标。</>
-              : "注册或继续游客模式后，都可以新增自己的攒钱目标。"}
+              ? <>还差 <em>{privacyMode ? "***" : formatMoney(goalProgress.remainingCny, "CNY")}</em>。页面只展示当前下一阶段目标。</>
+              : "注册或继续游客模式后，都可以新增自己的目标。"}
           </p>
         </div>
+      </section>
+
+      <section className="stat-strip">
+        <div className="stat-card"><span>资产池</span><strong>{ledger.accounts.length} 个</strong></div>
+        <div className="stat-card"><span>自动增长</span><strong>{autoSavingCount} 个</strong></div>
+        <div className="stat-card"><span>行情估值</span><strong>{marketCount} 个</strong></div>
       </section>
 
       <section className="panel public-actions">
         <div className="section-head">
           <h2>快速开始</h2>
-          <span>{ledger.accounts.length} ACCOUNTS</span>
+          <span>MODULES</span>
         </div>
         <div className="quick-grid two">
           <button className="quick" type="button" onClick={onNewAccount}>
             <PlusIcon />
-            <span>添加资产</span>
+            <span>添加资产池</span>
           </button>
           <button className="quick" type="button" onClick={onNewGoal}>
             <TargetIcon />
@@ -356,7 +366,8 @@ function AssetsPage({
               <AccountLogo account={account} ledger={ledger} />
               <div className="account-main">
                 <strong>{account.name}</strong>
-                <span>{account.provider} · {ledger.categories.find((item) => item.id === account.categoryId)?.name ?? "未分类"}</span>
+                <span>{kindLabel(account.kind)} · {ledger.categories.find((item) => item.id === account.categoryId)?.name ?? "未分类"}</span>
+                <AccountFeatureLine account={account} />
               </div>
               <div className="account-amount">
                 <b>{privacyMode ? "***" : formatMoney(account.balance, account.currency)}</b>
@@ -368,6 +379,22 @@ function AssetsPage({
       </section>
     </>
   );
+}
+
+function AccountFeatureLine({ account }: { account: AssetAccount }) {
+  if (account.autoSaving?.enabled) {
+    return <small>每日自动 +{formatMoney(account.autoSaving.amount, account.autoSaving.currency)}</small>;
+  }
+  if (account.market?.enabled) {
+    const profit = account.market.lastProfit;
+    return (
+      <small>
+        {account.market.symbol || "未设置代码"} ·
+        {typeof profit === "number" ? ` 盈亏 ${profit >= 0 ? "+" : ""}${formatMoney(profit, account.market.marketCurrency)}` : " 待刷新估值"}
+      </small>
+    );
+  }
+  return null;
 }
 
 function GoalsPage({
@@ -500,19 +527,10 @@ function AuthSheet({
               <button type="button" className={mode === "register" ? "active" : ""} onClick={() => setMode("register")}>注册</button>
             </div>
             {mode === "register" && (
-              <label>
-                昵称
-                <input value={name} onChange={(event) => setName(event.target.value)} placeholder="例如 Alex" />
-              </label>
+              <label>昵称<input value={name} onChange={(event) => setName(event.target.value)} placeholder="例如 Alex" /></label>
             )}
-            <label>
-              邮箱
-              <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" />
-            </label>
-            <label>
-              密码
-              <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="至少 6 位" />
-            </label>
+            <label>邮箱<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" /></label>
+            <label>密码<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="至少 6 位" /></label>
             {error && <p className="form-error">{error}</p>}
             <button className="primary-button" type="submit">{mode === "login" ? "登录" : "创建账号"}</button>
             <p className="sheet-copy">公开静态版不会上传数据；账号和账本暂时保存在当前浏览器 localStorage。</p>
@@ -528,6 +546,7 @@ function AccountSheet({
   ledger,
   onClose,
   onDelete,
+  onRefreshMarket,
   onSaveAccount,
   onSaveCategory
 }: {
@@ -535,11 +554,13 @@ function AccountSheet({
   ledger: LedgerState;
   onClose: () => void;
   onDelete: (id: string) => void;
+  onRefreshMarket: (id: string, draft?: AssetAccount) => Promise<void>;
   onSaveAccount: (account: AssetAccount) => void;
   onSaveCategory: (category: AssetCategory) => void;
 }) {
   const [name, setName] = useState(account?.name ?? "");
   const [provider, setProvider] = useState(account?.provider ?? "");
+  const [kind, setKind] = useState<AssetKind>(account?.kind ?? "cash");
   const [balance, setBalance] = useState(String(account?.balance ?? ""));
   const [currency, setCurrency] = useState<Currency>(account?.currency ?? "CNY");
   const [categoryId, setCategoryId] = useState(account?.categoryId ?? ledger.categories[0]?.id ?? "cash");
@@ -548,6 +569,16 @@ function AccountSheet({
   const [iconDataUrl, setIconDataUrl] = useState(account?.iconDataUrl ?? "");
   const [newCategoryName, setNewCategoryName] = useState("");
   const [newCategoryColor, setNewCategoryColor] = useState("#9fe870");
+  const [autoEnabled, setAutoEnabled] = useState(account?.autoSaving?.enabled ?? kind === "autoSaving");
+  const [autoAmount, setAutoAmount] = useState(String(account?.autoSaving?.amount ?? 10));
+  const [marketSymbol, setMarketSymbol] = useState(account?.market?.symbol ?? "");
+  const [marketPlatform, setMarketPlatform] = useState(account?.market?.platform ?? "");
+  const [marketProduct, setMarketProduct] = useState(account?.market?.productName ?? "");
+  const [marketUnits, setMarketUnits] = useState(String(account?.market?.units ?? ""));
+  const [marketAverageCost, setMarketAverageCost] = useState(String(account?.market?.averageCost ?? ""));
+  const [marketLoading, setMarketLoading] = useState(false);
+  const [marketMessage, setMarketMessage] = useState("");
+  const isMarketKind = kind === "gold" || kind === "stock" || kind === "fund";
 
   function readIcon(file: File | undefined) {
     if (!file) return;
@@ -556,51 +587,119 @@ function AccountSheet({
     reader.readAsDataURL(file);
   }
 
-  function submit(event: React.FormEvent) {
-    event.preventDefault();
-    const trimmedName = name.trim() || "未命名资产";
+  function buildAccount(createCategory = false): AssetAccount {
+    const trimmedName = name.trim() || "未命名资产池";
     let nextCategoryId = categoryId;
-    if (newCategoryName.trim()) {
+    if (createCategory && newCategoryName.trim()) {
       nextCategoryId = uid("cat");
       onSaveCategory({ id: nextCategoryId, name: newCategoryName.trim(), color: newCategoryColor });
     }
-    onSaveAccount({
+    const base: AssetAccount = {
       id: account?.id ?? uid("acct"),
       name: trimmedName,
-      provider: provider.trim() || "自定义账户",
+      provider: provider.trim() || "自定义来源",
+      kind,
       currency,
       categoryId: nextCategoryId,
       balance: Number(balance) || 0,
       note: note.trim(),
       mark: (mark.trim() || trimmedName.slice(0, 1)).slice(0, 2),
       iconDataUrl: iconDataUrl || undefined
-    });
+    };
+    if (kind === "autoSaving") {
+      base.autoSaving = {
+        enabled: autoEnabled,
+        amount: Number(autoAmount) || 0,
+        currency,
+        frequency: "daily",
+        lastAppliedDate: account?.autoSaving?.lastAppliedDate
+      };
+    }
+    if (isMarketKind) {
+      base.market = {
+        enabled: true,
+        assetClass: kind === "gold" ? "gold" : kind === "fund" ? "fund" : "stock",
+        source: "yahoo",
+        symbol: marketSymbol.trim(),
+        platform: marketPlatform.trim(),
+        productName: marketProduct.trim(),
+        units: Number(marketUnits) || 0,
+        averageCost: Number(marketAverageCost) || 0,
+        marketCurrency: currency,
+        lastPrice: account?.market?.lastPrice,
+        lastValue: account?.market?.lastValue,
+        lastProfit: account?.market?.lastProfit,
+        lastUpdatedAt: account?.market?.lastUpdatedAt,
+        status: account?.market?.status ?? "idle",
+        message: account?.market?.message
+      };
+    }
+    return base;
+  }
+
+  function submit(event: React.FormEvent) {
+    event.preventDefault();
+    onSaveAccount(buildAccount(true));
     onClose();
   }
 
+  async function refreshMarket() {
+    const draft = buildAccount(false);
+    setMarketLoading(true);
+    setMarketMessage("");
+    try {
+      onSaveAccount(draft);
+      await onRefreshMarket(draft.id, draft);
+      setMarketMessage("已刷新。免费行情源存在延迟，请自行核对。");
+    } catch (error) {
+      setMarketMessage(error instanceof Error ? error.message : "刷新失败");
+    } finally {
+      setMarketLoading(false);
+    }
+  }
+
+  const previewAccount: AssetAccount = {
+    id: "preview",
+    name: name.trim() || "预览资产池",
+    provider: provider.trim() || "自定义来源",
+    kind,
+    currency,
+    categoryId,
+    balance: Number(balance) || 0,
+    note: note.trim(),
+    mark: (mark.trim() || (name.trim() || "预").slice(0, 1)).slice(0, 2),
+    iconDataUrl: iconDataUrl || undefined
+  };
+
   return (
     <div className="sheet-backdrop" role="dialog" aria-modal="true">
-      <section className="asset-edit-sheet">
+      <section className="asset-edit-sheet wide-sheet">
         <div className="sheet-title">
           <div>
-            <span className="micro-label">ASSET ACCOUNT</span>
-            <h2>{account ? "编辑资产" : "添加资产"}</h2>
+            <span className="micro-label">ASSET MODULE</span>
+            <h2>{account ? "编辑资产池" : "添加资产池"}</h2>
           </div>
           <button className="icon-button" type="button" onClick={onClose} aria-label="关闭">×</button>
         </div>
         <form className="asset-edit-form" onSubmit={submit}>
           <div className="icon-upload">
-            <AccountLogo account={{ id: "preview", name, provider, balance: 0, currency, categoryId, note, mark, iconDataUrl }} ledger={ledger} />
+            <AccountLogo account={previewAccount} ledger={ledger} />
             <label className="upload-button">
               <UploadIcon />
-              上传图标
+              上传资产池头像
               <input type="file" accept="image/*" onChange={(event) => readIcon(event.target.files?.[0])} />
             </label>
           </div>
-          <label>资产名称<input value={name} onChange={(event) => setName(event.target.value)} placeholder="例如 支付宝余额宝" /></label>
-          <label>机构/来源<input value={provider} onChange={(event) => setProvider(event.target.value)} placeholder="例如 支付宝、银行卡、券商" /></label>
+
+          <label>模块类型
+            <select value={kind} onChange={(event) => setKind(event.target.value as AssetKind)}>
+              {assetKinds.map((item) => <option key={item.value} value={item.value}>{item.label} · {item.hint}</option>)}
+            </select>
+          </label>
+          <label>资产池名称<input value={name} onChange={(event) => setName(event.target.value)} placeholder="例如 悄悄攒、黄金、AAPL 股票" /></label>
+          <label>平台/来源<input value={provider} onChange={(event) => setProvider(event.target.value)} placeholder="例如 支付宝、券商、银行、交易所" /></label>
           <div className="form-grid">
-            <label>余额<input inputMode="decimal" value={balance} onChange={(event) => setBalance(event.target.value)} placeholder="0.00" /></label>
+            <label>当前余额<input inputMode="decimal" value={balance} onChange={(event) => setBalance(event.target.value)} placeholder="0.00" /></label>
             <label>货币
               <select value={currency} onChange={(event) => setCurrency(event.target.value as Currency)}>
                 {currencyOptions.map((item) => <option key={item} value={item}>{item}</option>)}
@@ -617,11 +716,44 @@ function AccountSheet({
             <label>颜色<input type="color" value={newCategoryColor} onChange={(event) => setNewCategoryColor(event.target.value)} /></label>
           </div>
           <label>图标文字<input value={mark} onChange={(event) => setMark(event.target.value)} placeholder="没有图片时显示" maxLength={2} /></label>
-          <label>备注<textarea value={note} onChange={(event) => setNote(event.target.value)} placeholder="可记录用途、规则或来源" /></label>
-          <button className="primary-button" type="submit">保存资产</button>
+
+          {kind === "autoSaving" && (
+            <div className="module-card">
+              <div className="module-card-title">
+                <strong>每日自动增长</strong>
+                <label className="toggle-line"><input type="checkbox" checked={autoEnabled} onChange={(event) => setAutoEnabled(event.target.checked)} />启用</label>
+              </div>
+              <label>每天增加金额<input inputMode="decimal" value={autoAmount} onChange={(event) => setAutoAmount(event.target.value)} placeholder="10" /></label>
+              <p>例如“悄悄攒每天自动攒 10 元”。打开页面时会自动补记今天未执行的增长，并写入余额变动路径。</p>
+            </div>
+          )}
+
+          {isMarketKind && (
+            <div className="module-card">
+              <div className="module-card-title">
+                <strong>{kind === "gold" ? "黄金/贵金属估值" : kind === "stock" ? "股票估值" : "基金/ETF 估值"}</strong>
+                <span>FREE BETA</span>
+              </div>
+              <label>购买平台<input value={marketPlatform} onChange={(event) => setMarketPlatform(event.target.value)} placeholder="例如 支付宝、富途、IBKR" /></label>
+              <label>产品/品种<input value={marketProduct} onChange={(event) => setMarketProduct(event.target.value)} placeholder="例如 GLD、GC=F、AAPL、SPY" /></label>
+              <div className="form-grid">
+                <label>行情代码<input value={marketSymbol} onChange={(event) => setMarketSymbol(event.target.value)} placeholder="Yahoo symbol" /></label>
+                <label>份额<input inputMode="decimal" value={marketUnits} onChange={(event) => setMarketUnits(event.target.value)} /></label>
+              </div>
+              <label>买入均价<input inputMode="decimal" value={marketAverageCost} onChange={(event) => setMarketAverageCost(event.target.value)} placeholder="每份成本" /></label>
+              <p>行情来自免费公开源，可能延迟、缺失或与实际平台价格不同。盈亏只按“当前价格 × 份额 - 买入均价 × 份额”估算，请务必自行核对。</p>
+              <button className="secondary-button" type="button" onClick={refreshMarket} disabled={marketLoading}>
+                {marketLoading ? "刷新中..." : "刷新行情估值"}
+              </button>
+              {marketMessage && <p className="form-error neutral">{marketMessage}</p>}
+            </div>
+          )}
+
+          <label>备注<textarea value={note} onChange={(event) => setNote(event.target.value)} placeholder="可记录用途、规则、购买来源或风险说明" /></label>
+          <button className="primary-button" type="submit">保存资产池</button>
           {account && (
             <button className="danger-button" type="button" onClick={() => { onDelete(account.id); onClose(); }}>
-              <TrashIcon />删除资产
+              <TrashIcon />删除资产池
             </button>
           )}
         </form>
@@ -729,7 +861,7 @@ function Donut({ categories }: { categories: ReturnType<typeof getCategoryTotals
   const gradient = categories.length
     ? categories.map((item) => {
       const start = cursor;
-      const end = cursor + (item.value / total) * 100;
+      const end = total > 0 ? cursor + (item.value / total) * 100 : cursor;
       cursor = end;
       return `${item.color} ${start}% ${end}%`;
     }).join(", ")
@@ -827,6 +959,10 @@ function TransactionList({
       })}
     </div>
   );
+}
+
+function kindLabel(kind: AssetKind) {
+  return assetKinds.find((item) => item.value === kind)?.label ?? "资产池";
 }
 
 function getRecentTransactions(ledger: LedgerState) {

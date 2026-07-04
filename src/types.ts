@@ -6,16 +6,47 @@ export interface AssetCategory {
   color: string;
 }
 
+export type AssetKind = "cash" | "autoSaving" | "gold" | "stock" | "fund" | "custom";
+
+export interface AutoSavingRule {
+  enabled: boolean;
+  amount: number;
+  currency: Currency;
+  frequency: "daily";
+  lastAppliedDate?: string;
+}
+
+export interface MarketConfig {
+  enabled: boolean;
+  assetClass: "gold" | "stock" | "fund";
+  source: "yahoo";
+  symbol: string;
+  platform?: string;
+  productName?: string;
+  units: number;
+  averageCost: number;
+  marketCurrency: Currency;
+  lastPrice?: number;
+  lastValue?: number;
+  lastProfit?: number;
+  lastUpdatedAt?: string;
+  status?: "idle" | "ok" | "error";
+  message?: string;
+}
+
 export interface AssetAccount {
   id: string;
   name: string;
   provider: string;
+  kind: AssetKind;
   currency: Currency;
   categoryId: string;
   balance: number;
   note: string;
   mark: string;
   iconDataUrl?: string;
+  autoSaving?: AutoSavingRule;
+  market?: MarketConfig;
 }
 
 export interface Transaction {
