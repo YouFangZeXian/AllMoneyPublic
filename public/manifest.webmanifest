@@ -1,0 +1,26 @@
+{
+  "name": "AllMoney Public",
+  "short_name": "AllMoney",
+  "description": "可自定义账户、资产分类和储蓄目标的个人资产管理 PWA 模板。",
+  "lang": "zh-CN",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f5f8ef",
+  "theme_color": "#f5f8ef",
+  "icons": [
+    {
+      "src": "/app-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/app-icon-1024.png",
+      "sizes": "1024x1024",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}
